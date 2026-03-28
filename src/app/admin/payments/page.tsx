@@ -10,9 +10,16 @@ import Link from 'next/link';
 interface PaymentConfig {
   id: string;
   name: string;
+  provider: string;
   public_key: string;
   secret_key: string;
   is_live: boolean;
+  gcash_enabled: boolean;
+  maya_enabled: boolean;
+  grabpay_enabled: boolean;
+  visa_enabled: boolean;
+  instapay_enabled: boolean;
+  bank_transfer_enabled: boolean;
   created_at: string;
 }
 
@@ -25,8 +32,17 @@ export default function PaymentSettings() {
 
   // Form fields
   const [name, setName] = useState('');
+  const [provider, setProvider] = useState('paymongo');
   const [publicKey, setPublicKey] = useState('');
   const [secretKey, setSecretKey] = useState('');
+  
+  // Method Toggles
+  const [gcashEnabled, setGcashEnabled] = useState(true);
+  const [mayaEnabled, setMayaEnabled] = useState(true);
+  const [grabpayEnabled, setGrabpayEnabled] = useState(true);
+  const [visaEnabled, setVisaEnabled] = useState(false);
+  const [instapayEnabled, setInstapayEnabled] = useState(false);
+  const [bankTransferEnabled, setBankTransferEnabled] = useState(false);
 
   useEffect(() => {
     fetchConfigs();
@@ -59,13 +75,21 @@ export default function PaymentSettings() {
       .insert([{
         seller_id: user.id,
         name: name.trim(),
+        provider: provider,
         public_key: publicKey.trim(),
         secret_key: secretKey.trim(),
-        is_live: configs.length === 0 // Make first one live by default
+        is_live: configs.length === 0, // Make first one live by default
+        gcash_enabled: gcashEnabled,
+        maya_enabled: mayaEnabled,
+        grabpay_enabled: grabpayEnabled,
+        visa_enabled: visaEnabled,
+        instapay_enabled: instapayEnabled,
+        bank_transfer_enabled: bankTransferEnabled
       }]);
 
     if (!error) {
       setName('');
+      setProvider('paymongo');
       setPublicKey('');
       setSecretKey('');
       setShowModal(false);
@@ -80,6 +104,17 @@ export default function PaymentSettings() {
     // Then set this one to true
     const { error } = await supabase.from('payment_configs').update({ is_live: true }).eq('id', id);
     if (!error) fetchConfigs();
+  }
+
+  async function toggleMethod(id: string, method: string, currentValue: boolean) {
+    const { error } = await supabase
+      .from('payment_configs')
+      .update({ [method]: !currentValue })
+      .eq('id', id);
+    
+    if (!error) {
+      setConfigs(prev => prev.map(c => c.id === id ? { ...c, [method]: !currentValue } : c));
+    }
   }
 
   async function deleteConfig(id: string) {
@@ -154,7 +189,10 @@ export default function PaymentSettings() {
                       <CreditCard size={20} />
                     </div>
                     <div>
-                      <h3 className="text-xl font-bold text-white uppercase tracking-tight">{config.name}</h3>
+                      <div className="flex items-center gap-2">
+                        <h3 className="text-xl font-bold text-white uppercase tracking-tight">{config.name}</h3>
+                        {config.provider && <span className="px-2 py-0.5 rounded border border-pink-500/20 bg-pink-500/10 text-[10px] uppercase text-pink-400 font-black tracking-widest leading-none">{config.provider}</span>}
+                      </div>
                       <div className="flex items-center gap-2 mt-1">
                         {config.is_live ? (
                           <span className="flex items-center gap-1.5 px-2 py-0.5 bg-green-500/10 text-green-400 text-[10px] font-black uppercase rounded-full border border-green-500/20">
@@ -199,10 +237,41 @@ export default function PaymentSettings() {
                   <div className="mt-2 text-right">
                     <button 
                       onClick={() => toggleKeyVisibility(config.id)}
-                      className="text-[10px] text-neutral-600 hover:text-pink-500 flex items-center gap-1.5 ml-auto font-bold uppercase"
+                      className="text-[10px] text-neutral-600 hover:text-white flex items-center gap-1.5 ml-auto font-bold uppercase"
                     >
-                      {showKeys[config.id] ? <><EyeOff size={12} /> Hide Keys</> : <><Eye size={12} /> View Keys</>}
+                      {showKeys[config.id] ? <><EyeOff size={11} /> Hide Keys</> : <><Eye size={11} /> View Keys</>}
                     </button>
+                  </div>
+                </div>
+
+                {/* Method Toggles */}
+                <div className="mt-6 pt-6 border-t border-white/5">
+                  <label className="text-[10px] font-black text-neutral-500 uppercase tracking-[0.2em] mb-4 block">Enabled Methods</label>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                    {[
+                      { id: 'gcash_enabled', label: 'GCash', color: 'blue' },
+                      { id: 'maya_enabled', label: 'Maya', color: 'green' },
+                      { id: 'grabpay_enabled', label: 'GrabPay', color: 'purple' },
+                      { id: 'visa_enabled', label: 'Visa / Card', color: 'pink' },
+                      { id: 'instapay_enabled', label: 'InstaPay', color: 'orange' },
+                      { id: 'bank_transfer_enabled', label: 'Bank Transfer', color: 'neutral' },
+                    ].map((method) => {
+                      const isEnabled = (config as any)[method.id];
+                      return (
+                        <button
+                          key={method.id}
+                          onClick={() => toggleMethod(config.id, method.id, isEnabled)}
+                          className={`flex items-center justify-between px-3 py-2.5 rounded-xl border transition-all text-[10px] font-black uppercase tracking-tight ${
+                            isEnabled 
+                              ? 'bg-white/5 border-white/20 text-white shadow-lg' 
+                              : 'bg-transparent border-white/5 text-neutral-600 grayscale opacity-50'
+                          }`}
+                        >
+                          {method.label}
+                          <div className={`w-1.5 h-1.5 rounded-full ${isEnabled ? 'bg-green-500 animate-pulse' : 'bg-neutral-800'}`} />
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
               </div>
@@ -268,6 +337,19 @@ export default function PaymentSettings() {
                 </div>
 
                 <div>
+                  <label className="block text-[10px] font-black text-neutral-500 uppercase tracking-widest mb-2">Platform / Provider</label>
+                  <select
+                    value={provider}
+                    onChange={e => setProvider(e.target.value)}
+                    className="w-full bg-neutral-900 border border-neutral-800 rounded-xl px-4 py-3 text-white focus:outline-none focus:border-pink-500 transition-all font-bold"
+                  >
+                    <option value="paymongo">PayMongo</option>
+                    <option value="xendit">Xendit</option>
+                    <option value="other">Other / Custom</option>
+                  </select>
+                </div>
+
+                <div>
                   <label className="block text-[10px] font-black text-neutral-500 uppercase tracking-widest mb-2">Public Key</label>
                   <input
                     type="password"
@@ -289,6 +371,33 @@ export default function PaymentSettings() {
                     placeholder="••••••••••••"
                     required
                   />
+                </div>
+
+                {/* Initial Method Toggles */}
+                <div className="pt-4 border-t border-white/5">
+                   <label className="block text-[10px] font-black text-neutral-500 uppercase tracking-widest mb-4">Initially Enabled Methods</label>
+                   <div className="grid grid-cols-2 gap-2">
+                      {[
+                        { id: 'gcash', label: 'GCash', state: gcashEnabled, setter: setGcashEnabled },
+                        { id: 'maya', label: 'Maya', state: mayaEnabled, setter: setMayaEnabled },
+                        { id: 'grabpay', label: 'GrabPay', state: grabpayEnabled, setter: setGrabpayEnabled },
+                        { id: 'visa', label: 'Visa / Card', state: visaEnabled, setter: setVisaEnabled },
+                        { id: 'instapay', label: 'InstaPay', state: instapayEnabled, setter: setInstapayEnabled },
+                        { id: 'bank', label: 'Bank Transfer', state: bankTransferEnabled, setter: setBankTransferEnabled },
+                      ].map((m) => (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => m.setter(!m.state)}
+                          className={`px-3 py-2 rounded-xl border text-[10px] font-black uppercase transition-all flex items-center justify-between ${
+                            m.state ? 'bg-white/10 border-white/20 text-white' : 'bg-transparent border-white/5 text-neutral-600'
+                          }`}
+                        >
+                          {m.label}
+                          <div className={`w-1 h-1 rounded-full ${m.state ? 'bg-green-500' : 'bg-neutral-800'}`} />
+                        </button>
+                      ))}
+                   </div>
                 </div>
 
                 <div className="pt-4">

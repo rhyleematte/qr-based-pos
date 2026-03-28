@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react"
 import { supabase } from "@/lib/supabase"
-import { UserPlus, Trash2, ShieldCheck, UserCircle, Key, CreditCard, Edit2, X } from "lucide-react"
+import { UserPlus, Trash2, ShieldCheck, UserCircle, Key, CreditCard, Edit2, X, ExternalLink } from "lucide-react"
 
 interface Cashier {
   id: string
@@ -26,10 +26,22 @@ export default function AdminCashiers() {
   const [password, setPassword] = useState("")
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [localIp, setLocalIp] = useState<string | null>(null)
 
   useEffect(() => {
     fetchCashiers()
+    fetchLocalIp()
   }, [])
+
+  async function fetchLocalIp() {
+    try {
+      const res = await fetch('/api/get-local-ip')
+      const data = await res.json()
+      if (data.ip) setLocalIp(data.ip)
+    } catch (e) {
+      console.error('Failed to fetch local IP', e)
+    }
+  }
 
   async function fetchCashiers() {
     const { data: { user } } = await supabase.auth.getUser()
@@ -131,6 +143,43 @@ export default function AdminCashiers() {
         >
           <UserPlus size={18} /> Add New Cashier
         </button>
+      </div>
+
+      {/* Staff Portal Link */}
+      <div className="mb-10 p-6 bg-neutral-900/50 border border-white/5 rounded-[2.5rem] flex flex-col md:flex-row items-center justify-between gap-6 shadow-2xl">
+         <div className="flex items-center gap-5">
+            <div className="w-14 h-14 bg-pink-500/10 text-pink-500 rounded-2xl flex items-center justify-center shrink-0">
+               <ShieldCheck size={28} />
+            </div>
+            <div>
+               <h3 className="text-sm font-black text-white uppercase tracking-widest mb-1">Staff Portal Access</h3>
+               <p className="text-xs text-neutral-500 font-medium">Give these links to your cashiers for login.</p>
+               
+               <div className="flex flex-col sm:flex-row gap-3 mt-4">
+                  <div className="flex-1 bg-black/50 px-4 py-3 rounded-2xl border border-white/5">
+                     <p className="text-[8px] font-black text-pink-500 uppercase tracking-widest mb-1">Local Network (IP)</p>
+                     <code className="text-[10px] text-white font-mono">{localIp ? `http://${localIp}:3000/cashier/login` : 'Detecting...'}</code>
+                  </div>
+                  <div className="flex-1 bg-black/50 px-4 py-3 rounded-2xl border border-white/5">
+                     <p className="text-[8px] font-black text-blue-500 uppercase tracking-widest mb-1">Production (Vercel)</p>
+                     <code className="text-[10px] text-white font-mono italic">
+                        {typeof window !== 'undefined' && window.location.hostname.includes('vercel.app') 
+                           ? `https://${window.location.host}/cashier/login` 
+                           : 'https://qr-based-pos.vercel.app/cashier/login'}
+                     </code>
+                  </div>
+               </div>
+            </div>
+         </div>
+         <div className="flex flex-col gap-2">
+            <a 
+              href="/cashier/login" 
+              target="_blank"
+              className="px-6 py-3 bg-pink-500 hover:bg-white hover:text-black text-black text-[10px] font-black uppercase tracking-widest rounded-xl transition-all flex items-center justify-center gap-2"
+            >
+              Open Active <ExternalLink size={14} />
+            </a>
+         </div>
       </div>
 
       {showModal && (

@@ -17,11 +17,13 @@ interface OrderItem {
 interface Order {
   id: string;
   table_id: string;
+  custom_table_number?: string;
   restaurant_tables: {
     table_number: string;
   };
   total_amount: number;
   status: 'pending' | 'preparing' | 'served' | 'completed';
+  dining_option: 'dine_in' | 'take_away';
   created_at: string;
   order_items: OrderItem[];
 }
@@ -130,19 +132,18 @@ export default function KitchenQueue() {
                 order.status === 'preparing' ? 'border-orange-500/40 shadow-orange-500/5' : 'border-neutral-800'
               }`}
             >
-              {/* Header Card */}
               <div className={`p-6 flex items-center justify-between ${
                 order.status === 'preparing' ? 'bg-orange-500/10' : 'bg-pink-500/10'
               }`}>
                 <div className="flex items-center gap-3">
                    <div className={`w-12 h-12 rounded-2xl flex items-center justify-center font-black text-lg ${
-                     order.status === 'preparing' ? 'bg-orange-500 text-black' : 'bg-pink-500 text-black'
+                     order.dining_option === 'take_away' ? 'bg-orange-500 text-black' : 'bg-pink-500 text-black'
                    }`}>
-                     {order.restaurant_tables?.table_number || '??'}
+                     {order.restaurant_tables?.table_number || order.custom_table_number || (order.dining_option === 'take_away' ? 'TA' : 'DI')}
                    </div>
                    <div>
-                     <p className="text-[10px] text-neutral-500 font-black uppercase">Table</p>
-                     <p className="text-xs font-black text-white truncate max-w-[100px]">Order #{order.id.slice(0, 4)}</p>
+                     <p className="text-[10px] text-neutral-500 font-black uppercase">{order.dining_option === 'take_away' ? 'PACKING' : 'TABLE'}</p>
+                     <p className="text-xs font-black text-white truncate max-w-[100px]">{order.dining_option === 'take_away' ? 'Take Out' : (order.restaurant_tables?.table_number || order.custom_table_number ? `Table ${order.restaurant_tables?.table_number || order.custom_table_number}` : 'Dine In')}</p>
                    </div>
                 </div>
                 <div className="text-right">
