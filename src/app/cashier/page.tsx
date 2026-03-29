@@ -21,7 +21,8 @@ import {
   X, 
   Printer,
   Table as TableIcon,
-  Loader2
+  Loader2,
+  Layers
 } from 'lucide-react';
 
 interface MenuItem {
@@ -33,8 +34,18 @@ interface MenuItem {
   is_available: boolean;
 }
 
+interface Variant {
+  id: string;
+  menu_item_id: string;
+  name: string;
+  price: number;
+  is_available: boolean;
+}
+
 interface CartItem extends MenuItem {
   quantity: number;
+  variant_id?: string;
+  variant_name?: string;
 }
 
 export default function CashierPOS() {
@@ -44,6 +55,7 @@ export default function CashierPOS() {
   
   const [menuItems, setMenuItems] = useState<MenuItem[]>([]);
   const [categories, setCategories] = useState<any[]>([]);
+  const [variants, setVariants] = useState<Variant[]>([]);
   const [activeCategoryId, setActiveCategoryId] = useState<string | 'all'>('all');
   const [searchQuery, setSearchQuery] = useState('');
   
@@ -62,6 +74,10 @@ export default function CashierPOS() {
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [tables, setTables] = useState<any[]>([]);
 
+  // Variant Modal State
+  const [showVariantModal, setShowVariantModal] = useState(false);
+  const [selectedItemForVariant, setSelectedItemForVariant] = useState<MenuItem | null>(null);
+
   // 1. Session & Init
   useEffect(() => {
     const session = localStorage.getItem('cashier_session');
@@ -78,7 +94,7 @@ export default function CashierPOS() {
     setLoading(true);
     const sid = session.seller_id;
     
-    const [menuRes, catRes, salesRes, tableRes] = await Promise.all([
+    const [menuRes, catRes, salesRes, tableRes, varRes] = await Promise.all([
       supabase.from('menu_items').select('*').eq('seller_id', sid).eq('is_available', true).order('name'),
       supabase.from('categories').select('*').eq('seller_id', sid).order('name'),
       supabase.from('orders')
@@ -87,11 +103,13 @@ export default function CashierPOS() {
         .eq('processed_by_cashier_id', session.id)
         .gte('created_at', new Date().toISOString().split('T')[0]),
       supabase.from('restaurant_tables').select('*').eq('seller_id', sid).order('table_number'),
+      supabase.from('menu_item_variants').select('*'),
     ]);
 
     if (menuRes.data) setMenuItems(menuRes.data);
     if (catRes.data) setCategories(catRes.data);
     if (tableRes.data) setTables(tableRes.data);
+    if (varRes.data) setVariants(varRes.data);
     
       if (salesRes.data) {
         const total = salesRes.data.reduce((sum: number, o: any) => sum + Number(o.total_amount), 0);
@@ -103,19 +121,45 @@ export default function CashierPOS() {
   }
 
   // 2. Cart Logic
-  const addToCart = (item: MenuItem) => {
+  const addToCart = (item: MenuItem, variant?: Variant) => {
+    const itemVariants = variants.filter(v => v.menu_item_id === item.id);
+    
+    if (itemVariants.length > 0 && !variant) {
+      setSelectedItemForVariant(item);
+      setShowVariantModal(true);
+      return;
+    }
+
     setCart(prev => {
-      const existing = prev.find(i => i.id === item.id);
+      const cartKey = variant ? `${item.id}-${variant.id}` : item.id;
+      const existing = prev.find(i => (variant ? `${i.id}-${i.variant_id}` : i.id) === cartKey);
+      
       if (existing) {
-        return prev.map(i => i.id === item.id ? { ...i, quantity: i.quantity + 1 } : i);
+        return prev.map(i => (variant ? `${i.id}-${i.variant_id}` : i.id) === cartKey 
+          ? { ...i, quantity: i.quantity + 1 } 
+          : i
+        );
       }
-      return [...prev, { ...item, quantity: 1 }];
+      
+      const newCartItem: CartItem = {
+        ...item,
+        quantity: 1,
+        variant_id: variant?.id,
+        variant_name: variant?.name,
+        price: variant ? variant.price : item.price
+      };
+      
+      return [...prev, newCartItem];
     });
+
+    if (showVariantModal) setShowVariantModal(false);
   };
 
-  const removeFromCart = (itemId: string) => {
+  const removeFromCart = (itemId: string, variantId?: string) => {
     setCart(prev => {
-      const existingIdx = prev.findIndex(i => i.id === itemId);
+      const cartKey = variantId ? `${itemId}-${variantId}` : itemId;
+      const existingIdx = prev.findIndex(i => (variantId ? `${i.id}-${i.variant_id}` : i.id) === cartKey);
+      
       if (existingIdx > -1) {
         const item = prev[existingIdx];
         if (item.quantity > 1) {
@@ -147,7 +191,7 @@ export default function CashierPOS() {
           total_amount: totalAmount,
           payment_method: 'cash',
           payment_status: 'paid',
-          status: 'completed', // POS orders can be served immediately if paid cash at counter
+          status: 'pending', // Send to kitchen queue by default
           processed_by_cashier_id: cashier.id,
           dining_option: diningOption,
           notes: cashTendered ? `Tendered: ₱${Number(cashTendered).toFixed(2)}, Change: ₱${(Number(cashTendered) - totalAmount).toFixed(2)}` : ''
@@ -162,7 +206,8 @@ export default function CashierPOS() {
         order_id: order.id,
         menu_item_id: item.id,
         quantity: item.quantity,
-        price_at_time: item.price
+        price_at_time: item.price,
+        variant_name: item.variant_name || null
       }));
 
       const { error: itemsErr } = await supabase.from('order_items').insert(orderItems);
@@ -307,25 +352,56 @@ export default function CashierPOS() {
         {/* Product Grid */}
         <div className="flex-1 overflow-y-auto p-4 sm:p-6 pb-40 md:pb-6 min-h-0" style={{ WebkitOverflowScrolling: 'touch' }}>
            <div className="grid grid-cols-2 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 gap-3 sm:gap-6">
-              {filteredItems.map(item => (
-                 <button 
-                   key={item.id}
-                   onClick={() => addToCart(item)}
-                   className="group bg-neutral-900 border border-white/5 hover:border-pink-500/50 rounded-[2.5rem] p-5 flex flex-col items-center text-center transition-all active:scale-95 shadow-xl hover:shadow-pink-500/10"
-                 >
-                    <div className="w-full aspect-square bg-neutral-800 rounded-3xl overflow-hidden mb-4 relative shadow-2xl border border-white/5">
-                      {item.image_url ? (
-                        <img src={item.image_url} alt={item.name} className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-500" />
-                      ) : (
-                        <div className="w-full h-full flex items-center justify-center text-neutral-700">
-                          <Utensils size={32} />
+              {filteredItems.map(item => {
+                const itemVariants = variants.filter(v => v.menu_item_id === item.id);
+                const hasVariants = itemVariants.length > 0;
+                const itemQtyInCart = cart.filter(i => i.id === item.id).reduce((sum, i) => sum + i.quantity, 0);
+
+                return (
+                  <button 
+                    key={item.id}
+                    onClick={() => addToCart(item)}
+                    className="group bg-neutral-900 border border-white/5 hover:border-pink-500/50 rounded-[2.5rem] p-5 flex flex-col items-center text-center transition-all active:scale-95 shadow-xl hover:shadow-pink-500/10 relative overflow-visible"
+                  >
+                     {/* Card Quantity Badge */}
+                     {itemQtyInCart > 0 && (
+                       <div className="absolute -top-2 -right-1 z-30 bg-pink-500 text-black text-[10px] font-black w-7 h-7 rounded-full flex items-center justify-center border-4 border-black shadow-lg shadow-pink-500/20">
+                         {itemQtyInCart}
+                       </div>
+                     )}
+
+                     <div className="w-full aspect-square bg-neutral-800 rounded-3xl overflow-hidden mb-4 relative shadow-2xl border border-white/5">
+                       {item.image_url ? (
+                         <img src={item.image_url} alt={item.name} className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-500" />
+                       ) : (
+                         <div className="w-full h-full flex items-center justify-center text-neutral-700">
+                           <Utensils size={32} />
+                         </div>
+                       )}
+                       
+                       {hasVariants && (
+                         <div className="absolute bottom-2 left-1/2 -translate-x-1/2 px-2 py-0.5 bg-black/80 backdrop-blur-md rounded-lg border border-white/10 z-10 flex items-center gap-1.5 opacity-0 group-hover:opacity-100 transition-opacity">
+                            <Layers size={10} className="text-pink-500" />
+                            <span className="text-[8px] font-black uppercase text-pink-500 tracking-widest leading-none">Variants</span>
+                         </div>
+                       )}
+                     </div>
+
+                     <div className="w-full flex flex-col items-center gap-1">
+                        <h3 className="text-[10px] font-black uppercase tracking-tight line-clamp-2 h-8 flex items-center leading-tight">{item.name}</h3>
+                        <div className="flex flex-col items-center">
+                           <p className="text-pink-500 font-black text-sm">
+                             {hasVariants && <span className="text-[10px] text-neutral-600 lowercase font-bold mr-1 italic">from</span>}
+                             ₱{item.price.toFixed(2)}
+                           </p>
+                           {hasVariants && (
+                             <span className="text-[8px] font-black bg-pink-500/10 text-pink-500/40 px-1.5 py-0.5 rounded uppercase tracking-tighter mt-1 border border-pink-500/10">Options available</span>
+                           )}
                         </div>
-                      )}
-                    </div>
-                    <h3 className="text-xs font-black uppercase tracking-tight line-clamp-2 h-8 flex items-center">{item.name}</h3>
-                    <p className="text-pink-500 font-black text-sm mt-1">₱{item.price.toFixed(2)}</p>
-                 </button>
-              ))}
+                     </div>
+                  </button>
+                );
+              })}
               {filteredItems.length === 0 && (
                 <div className="col-span-full py-20 text-center bg-neutral-900/30 rounded-[3rem] border border-dashed border-white/10">
                    <p className="text-neutral-500 font-bold uppercase tracking-widest text-xs">No matching items found</p>
@@ -352,22 +428,36 @@ export default function CashierPOS() {
                  <p className="font-bold text-sm">Cart is empty</p>
               </div>
             ) : (
-              cart.map(item => (
-                 <div key={item.id} className="flex items-center gap-4 py-2 border-b border-white/5 last:border-0 group">
+              cart.map(item => {
+                const cartKey = item.variant_id ? `${item.id}-${item.variant_id}` : item.id;
+                return (
+                  <div key={cartKey} className="flex items-center gap-4 py-2 border-b border-white/5 last:border-0 group">
                     <div className="flex-1 min-w-0">
-                       <h4 className="text-[10px] font-black uppercase truncate leading-tight text-white group-hover:text-pink-500 transition-colors">{item.name}</h4>
+                       <h4 className="text-[10px] font-black uppercase truncate leading-tight text-white group-hover:text-pink-500 transition-colors">
+                         {item.name}
+                         {item.variant_name && <span className="text-pink-500/50 block mt-0.5 text-[8px] tracking-widest">{item.variant_name}</span>}
+                       </h4>
                        <div className="flex items-center gap-2 mt-1">
                           <span className="text-[9px] font-bold text-neutral-500 uppercase tracking-widest">Qty: {item.quantity}</span>
                           <span className="text-pink-500 font-black text-[10px]">₱{(item.price * item.quantity).toFixed(2)}</span>
                        </div>
                     </div>
                     <div className="flex items-center gap-1.5 bg-neutral-800 rounded-lg p-1 shrink-0 scale-90">
-                      <button onClick={() => removeFromCart(item.id)} className="w-6 h-6 flex items-center justify-center text-neutral-500 hover:text-red-500"><Minus size={12} /></button>
-                      <span className="text-xs font-black w-4 text-center">{item.quantity}</span>
-                      <button onClick={() => addToCart(item)} className="w-6 h-6 flex items-center justify-center text-pink-500"><Plus size={12} /></button>
-                   </div>
-                </div>
-              ))
+                       <button onClick={() => removeFromCart(item.id, item.variant_id)} className="w-6 h-6 flex items-center justify-center text-neutral-500 hover:text-red-500"><Minus size={12} /></button>
+                       <span className="text-xs font-black w-4 text-center">{item.quantity}</span>
+                       <button 
+                         onClick={() => {
+                           const variantObj = variants.find(v => v.id === item.variant_id);
+                           addToCart(item, variantObj);
+                         }} 
+                         className="w-6 h-6 flex items-center justify-center text-pink-500"
+                       >
+                         <Plus size={12} />
+                       </button>
+                    </div>
+                  </div>
+                );
+              })
             )}
          </div>
 
@@ -438,19 +528,33 @@ export default function CashierPOS() {
                </div>
                
                <div className="flex-1 overflow-y-auto p-6 space-y-4">
-                  {cart.map(item => (
-                    <div key={item.id} className="flex items-center gap-4 py-2 border-b border-white/5 last:border-0">
-                       <div className="flex-1">
-                          <h4 className="text-xs font-black uppercase text-white">{item.name}</h4>
-                          <p className="text-pink-500 font-bold text-xs">₱{(item.price * item.quantity).toFixed(2)}</p>
-                       </div>
-                       <div className="flex items-center gap-1.5 bg-neutral-800 rounded-lg p-1">
-                          <button onClick={() => removeFromCart(item.id)} className="w-8 h-8 flex items-center justify-center text-neutral-500"><Minus size={14} /></button>
-                          <span className="text-xs font-black w-6 text-center">{item.quantity}</span>
-                          <button onClick={() => addToCart(item)} className="w-8 h-8 flex items-center justify-center text-pink-500"><Plus size={14} /></button>
-                       </div>
-                    </div>
-                  ))}
+                  {cart.map(item => {
+                    const cartKey = item.variant_id ? `${item.id}-${item.variant_id}` : item.id;
+                    return (
+                      <div key={cartKey} className="flex items-center gap-4 py-2 border-b border-white/5 last:border-0">
+                         <div className="flex-1">
+                            <h4 className="text-xs font-black uppercase text-white">
+                              {item.name}
+                              {item.variant_name && <span className="text-pink-500/50 block mt-0.5 text-[9px] tracking-widest">{item.variant_name}</span>}
+                            </h4>
+                            <p className="text-pink-500 font-bold text-xs">₱{(item.price * item.quantity).toFixed(2)}</p>
+                         </div>
+                         <div className="flex items-center gap-1.5 bg-neutral-800 rounded-lg p-1">
+                            <button onClick={() => removeFromCart(item.id, item.variant_id)} className="w-8 h-8 flex items-center justify-center text-neutral-500"><Minus size={14} /></button>
+                            <span className="text-xs font-black w-6 text-center">{item.quantity}</span>
+                            <button 
+                              onClick={() => {
+                                const variantObj = variants.find(v => v.id === item.variant_id);
+                                addToCart(item, variantObj);
+                              }} 
+                              className="w-8 h-8 flex items-center justify-center text-pink-500"
+                            >
+                              <Plus size={14} />
+                            </button>
+                         </div>
+                      </div>
+                    );
+                  })}
                </div>
 
                <div className="p-6 bg-black/40 border-t border-white/10 space-y-4">
@@ -490,19 +594,33 @@ export default function CashierPOS() {
                     <div className="space-y-2 bg-black/40 rounded-2xl p-4 border border-white/5">
                         {cart.length === 0 ? (
                             <p className="text-center py-4 text-xs text-neutral-600 font-bold italic">Order is empty - closing...</p>
-                        ) : cart.map(item => (
-                            <div key={item.id} className="flex items-center justify-between py-2 border-b border-white/5 last:border-0">
-                                <span className="text-xs font-black uppercase text-white truncate max-w-[150px]">{item.name}</span>
-                                <div className="flex items-center gap-3">
-                                    <div className="flex items-center gap-2 bg-neutral-800 rounded-lg p-1 scale-90">
-                                        <button onClick={() => removeFromCart(item.id)} className="w-6 h-6 flex items-center justify-center text-neutral-500 hover:text-red-500"><Minus size={12} /></button>
-                                        <span className="text-xs font-black w-4 text-center">{item.quantity}</span>
-                                        <button onClick={() => addToCart(item)} className="w-6 h-6 flex items-center justify-center text-pink-500"><Plus size={12} /></button>
-                                    </div>
-                                    <span className="text-[10px] font-black w-14 text-right">₱{(item.price * item.quantity).toFixed(2)}</span>
-                                </div>
-                            </div>
-                        ))}
+                        ) : cart.map(item => {
+                            const cartKey = item.variant_id ? `${item.id}-${item.variant_id}` : item.id;
+                            return (
+                              <div key={cartKey} className="flex items-center justify-between py-2 border-b border-white/5 last:border-0">
+                                  <div className="flex flex-col min-w-0 max-w-[150px]">
+                                      <span className="text-xs font-black uppercase text-white truncate">{item.name}</span>
+                                      {item.variant_name && <span className="text-pink-500/50 text-[8px] font-black uppercase tracking-widest leading-none mt-1">{item.variant_name}</span>}
+                                  </div>
+                                  <div className="flex items-center gap-3">
+                                      <div className="flex items-center gap-2 bg-neutral-800 rounded-lg p-1 scale-90">
+                                          <button onClick={() => removeFromCart(item.id, item.variant_id)} className="w-6 h-6 flex items-center justify-center text-neutral-500 hover:text-red-500"><Minus size={12} /></button>
+                                          <span className="text-xs font-black w-4 text-center">{item.quantity}</span>
+                                          <button 
+                                            onClick={() => {
+                                              const variantObj = variants.find(v => v.id === item.variant_id);
+                                              addToCart(item, variantObj);
+                                            }} 
+                                            className="w-6 h-6 flex items-center justify-center text-pink-500"
+                                          >
+                                            <Plus size={12} />
+                                          </button>
+                                      </div>
+                                      <span className="text-[10px] font-black w-14 text-right">₱{(item.price * item.quantity).toFixed(2)}</span>
+                                  </div>
+                              </div>
+                            );
+                        })}
                     </div>
                  </div>
 
@@ -621,9 +739,9 @@ export default function CashierPOS() {
         </div>
       )}
 
-      {/* Receipt Modal */}
       {showReceipt && lastOrder && (
         <div className="fixed inset-0 bg-black/90 backdrop-blur-xl z-[100] flex items-center justify-center p-6 animate-in fade-in zoom-in duration-300">
+           {/* ... existing Receipt Modal content ... */}
            <div className="bg-white text-black w-full max-w-sm rounded-[2.5rem] p-10 overflow-hidden shadow-2xl relative">
               <button 
                 onClick={() => setShowReceipt(false)}
@@ -642,68 +760,106 @@ export default function CashierPOS() {
                     <p className="text-[10px] font-bold text-neutral-400 uppercase tracking-widest">Order #{lastOrder.order_number}</p>
                     <span className={`px-2 py-0.5 rounded text-[8px] font-black uppercase ${lastOrder.dining_option === 'take_away' ? 'bg-orange-100 text-orange-600' : 'bg-blue-100 text-blue-600'}`}>
                        {lastOrder.dining_option === 'take_away' ? 'Take Out' : 'Dine In'}
-                    </span>
-                    {(lastOrder.restaurant_tables?.table_number || lastOrder.custom_table_number) && (
-                      <span className="px-2 py-0.5 bg-neutral-100 text-neutral-600 rounded text-[8px] font-black uppercase">
-                        Table: {lastOrder.restaurant_tables?.table_number || lastOrder.custom_table_number}
-                      </span>
-                    )}
-                 </div>
-              </div>
-
-              <div className="space-y-6 border-y border-dashed border-neutral-200 py-8 mb-8">
-                 <div className="space-y-4">
-                    {lastOrder.items.map((i: any) => (
-                       <div key={i.id} className="flex justify-between items-center text-sm font-medium">
-                          <span>{i.quantity}x {i.name}</span>
-                          <span className="font-bold whitespace-nowrap">₱{(i.price * i.quantity).toFixed(2)}</span>
+                     </span>
+                     {(lastOrder.restaurant_tables?.table_number || lastOrder.custom_table_number) && (
+                       <span className="px-2 py-0.5 bg-neutral-100 text-neutral-600 rounded text-[8px] font-black uppercase">
+                         Table: {lastOrder.restaurant_tables?.table_number || lastOrder.custom_table_number}
+                       </span>
+                     )}
+                  </div>
+               </div>
+ 
+               <div className="space-y-6 border-y border-dashed border-neutral-200 py-8 mb-8">
+                  <div className="space-y-4">
+                     {lastOrder.items.map((i: any) => (
+                        <div key={i.id} className="flex justify-between items-center text-sm font-medium">
+                           <span>{i.quantity}x {i.name} {i.variant_name ? `(${i.variant_name})` : ''}</span>
+                           <span className="font-bold whitespace-nowrap">₱{(i.price * i.quantity).toFixed(2)}</span>
+                        </div>
+                     ))}
+                  </div>
+                  <div className="pt-4 space-y-2 border-t border-neutral-100">
+                     <div className="flex justify-between items-center text-[10px] font-black uppercase text-neutral-400">
+                        <span>Total Amount Due</span>
+                        <span className="text-neutral-900">₱{Number(lastOrder.total_amount).toFixed(2)}</span>
+                     </div>
+                     <div className="flex justify-between items-center text-[10px] font-black uppercase text-neutral-400">
+                        <span>Cash Given</span>
+                        <span className="text-neutral-900">₱{Number(lastOrder.tendered).toFixed(2)}</span>
+                     </div>
+                     
+                     {lastOrder.tendered < lastOrder.total_amount ? (
+                       <div className="flex justify-between items-center pt-2">
+                          <span className="text-[10px] font-black uppercase tracking-widest text-red-500">Balance Due</span>
+                          <span className="text-3xl font-black italic tracking-tighter leading-none text-red-500">₱{(Number(lastOrder.total_amount) - Number(lastOrder.tendered)).toFixed(2)}</span>
                        </div>
-                    ))}
-                 </div>
-                 <div className="pt-4 space-y-2 border-t border-neutral-100">
-                    <div className="flex justify-between items-center text-[10px] font-black uppercase text-neutral-400">
-                       <span>Total Amount Due</span>
-                       <span className="text-neutral-900">₱{Number(lastOrder.total_amount).toFixed(2)}</span>
-                    </div>
-                    <div className="flex justify-between items-center text-[10px] font-black uppercase text-neutral-400">
-                       <span>Cash Given</span>
-                       <span className="text-neutral-900">₱{Number(lastOrder.tendered).toFixed(2)}</span>
-                    </div>
-                    
-                    {lastOrder.tendered < lastOrder.total_amount ? (
-                      <div className="flex justify-between items-center pt-2">
-                         <span className="text-[10px] font-black uppercase tracking-widest text-red-500">Balance Due</span>
-                         <span className="text-3xl font-black italic tracking-tighter leading-none text-red-500">₱{(Number(lastOrder.total_amount) - Number(lastOrder.tendered)).toFixed(2)}</span>
-                      </div>
-                    ) : (
-                      <div className="flex justify-between items-center pt-2">
-                         <span className="text-[10px] font-black uppercase tracking-widest text-neutral-400">Change Given</span>
-                         <span className="text-3xl font-black italic tracking-tighter leading-none">₱{Number(lastOrder.change).toFixed(2)}</span>
-                      </div>
-                    )}
-                 </div>
+                     ) : (
+                       <div className="flex justify-between items-center pt-2">
+                          <span className="text-[10px] font-black uppercase tracking-widest text-neutral-400">Change Given</span>
+                          <span className="text-3xl font-black italic tracking-tighter leading-none">₱{Number(lastOrder.change).toFixed(2)}</span>
+                       </div>
+                     )}
+                  </div>
+               </div>
+ 
+               <div className="flex flex-col gap-3">
+                  <button 
+                    onClick={() => window.print()} 
+                    className="w-full py-4 bg-black text-white rounded-2xl font-black uppercase tracking-widest flex items-center justify-center gap-2 hover:scale-[1.02] active:scale-95 transition-all text-xs"
+                  >
+                     <Printer size={16} /> Print Receipt
+                  </button>
+                  <button 
+                    onClick={() => setShowReceipt(false)} 
+                    className="w-full py-4 bg-neutral-100 text-neutral-400 hover:text-black rounded-2xl font-black uppercase tracking-widest transition-all text-[10px]"
+                  >
+                     Close & New Order
+                  </button>
+               </div>
+ 
+               <div className="text-center mt-10 space-y-1">
+                  <p className="text-[10px] font-black uppercase text-neutral-300">Thank you for dining with us!</p>
+                  <p className="text-[8px] font-bold text-neutral-300">{cashier.restaurant_name}</p>
+                  <p className="text-[8px] font-bold text-neutral-300 uppercase tracking-widest">{new Date().toLocaleString()}</p>
+               </div>
+            </div>
+         </div>
+       )}
+
+      {/* Variant Selection Modal */}
+      {showVariantModal && selectedItemForVariant && (
+        <div className="fixed inset-0 bg-black/95 backdrop-blur-xl z-[200] flex items-center justify-center p-6 animate-in fade-in zoom-in duration-300">
+           <div className="w-full max-w-lg bg-neutral-900 border border-white/10 rounded-[2.5rem] p-10 shadow-2xl relative overflow-hidden">
+              <div className="absolute top-0 left-0 w-full h-1 bg-pink-500" />
+              <button 
+                onClick={() => { setShowVariantModal(false); setSelectedItemForVariant(null); }}
+                className="absolute top-8 right-8 text-neutral-500 hover:text-white"
+              >
+                <X size={24} />
+              </button>
+
+              <div className="mb-8">
+                 <h2 className="text-2xl font-black italic uppercase tracking-tight leading-none mb-2">{selectedItemForVariant.name}</h2>
+                 <p className="text-[10px] font-black uppercase text-neutral-500 tracking-[0.2em]">Select an Option</p>
               </div>
 
-              <div className="flex flex-col gap-3">
-                 <button 
-                   onClick={() => window.print()} 
-                   className="w-full py-4 bg-black text-white rounded-2xl font-black uppercase tracking-widest flex items-center justify-center gap-2 hover:scale-[1.02] active:scale-95 transition-all text-xs"
-                 >
-                    <Printer size={16} /> Print Receipt
-                 </button>
-                 <button 
-                   onClick={() => setShowReceipt(false)} 
-                   className="w-full py-4 bg-neutral-100 text-neutral-400 hover:text-black rounded-2xl font-black uppercase tracking-widest transition-all text-[10px]"
-                 >
-                    Close & New Order
-                 </button>
+              <div className="space-y-3">
+                 {variants
+                   .filter(v => v.menu_item_id === selectedItemForVariant.id)
+                   .map(variant => (
+                     <button 
+                       key={variant.id}
+                       onClick={() => addToCart(selectedItemForVariant, variant)}
+                       className="w-full flex items-center justify-between p-6 bg-neutral-800/80 hover:bg-neutral-800 border border-white/5 hover:border-pink-500/50 rounded-2xl transition-all group"
+                     >
+                        <span className="text-sm font-black uppercase tracking-widest text-neutral-400 group-hover:text-white transition-colors">{variant.name}</span>
+                        <span className="text-pink-500 font-black italic">₱{variant.price.toFixed(2)}</span>
+                     </button>
+                   ))
+                 }
               </div>
 
-              <div className="text-center mt-10 space-y-1">
-                 <p className="text-[10px] font-black uppercase text-neutral-300">Thank you for dining with us!</p>
-                 <p className="text-[8px] font-bold text-neutral-300">{cashier.restaurant_name}</p>
-                 <p className="text-[8px] font-bold text-neutral-300 uppercase tracking-widest">{new Date().toLocaleString()}</p>
-              </div>
+              <p className="mt-8 text-center text-[8px] font-black uppercase text-neutral-600 tracking-widest">Pricing will adjust based on the selected variant</p>
            </div>
         </div>
       )}

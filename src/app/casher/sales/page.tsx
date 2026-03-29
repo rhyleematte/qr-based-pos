@@ -1,9 +1,9 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import React, { useEffect, useState } from "react"
 import { useRouter } from "next/navigation"
 import { supabase } from "@/lib/supabase"
-import { ArrowLeft, CreditCard, Calendar, User, TrendingUp, ShoppingCart } from "lucide-react"
+import { ArrowLeft, CreditCard, Calendar, User, TrendingUp, ShoppingCart, Plus, Minus } from "lucide-react"
 import Link from "next/link"
 
 interface SalesRecord {
@@ -12,6 +12,12 @@ interface SalesRecord {
   total_amount: number
   payment_method: string
   created_at: string
+  order_items: {
+    quantity: number
+    menu_items: {
+      name: string
+    }
+  }[]
 }
 
 export default function CashierSales() {
@@ -19,6 +25,7 @@ export default function CashierSales() {
   const [session, setSession] = useState<any>(null)
   const [records, setRecords] = useState<SalesRecord[]>([])
   const [loading, setLoading] = useState(true)
+  const [expandedId, setExpandedId] = useState<string | null>(null)
 
   useEffect(() => {
     const s = localStorage.getItem("cashier_session")
@@ -34,7 +41,13 @@ export default function CashierSales() {
   async function fetchRecords(cashierId: string) {
     const { data } = await supabase
       .from('orders')
-      .select('*')
+      .select(`
+        *,
+        order_items(
+          quantity,
+          menu_items(name)
+        )
+      `)
       .eq('processed_by_cashier_id', cashierId)
       .eq('payment_status', 'paid')
       .order('created_at', { ascending: false })
@@ -106,24 +119,46 @@ export default function CashierSales() {
               </thead>
               <tbody>
                 {records.map((record) => (
-                  <tr key={record.id} className="border-b border-white/5 hover:bg-white/5 transition-colors group">
-                    <td className="px-8 py-6">
-                      <span className="text-sm font-black text-white">#{record.order_number}</span>
-                    </td>
-                    <td className="px-8 py-6">
-                       <span className={`px-4 py-1.5 rounded-full text-[9px] font-black uppercase tracking-widest border ${
-                         record.payment_method === 'cash' ? 'bg-green-500/10 border-green-500/20 text-green-500' : 'bg-blue-500/10 border-blue-500/20 text-blue-500'
-                       }`}>
-                         {record.payment_method}
-                       </span>
-                    </td>
-                    <td className="px-8 py-6 text-right">
-                      <span className="text-lg font-black text-white italic">₱{record.total_amount.toFixed(2)}</span>
-                    </td>
-                    <td className="px-8 py-6 text-right text-neutral-500 text-[10px] font-bold">
-                      {new Date(record.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                    </td>
-                  </tr>
+                  <React.Fragment key={record.id}>
+                    <tr 
+                      onClick={() => setExpandedId(expandedId === record.id ? null : record.id)}
+                      className="border-b border-white/5 hover:bg-white/5 transition-colors group cursor-pointer"
+                    >
+                      <td className="px-8 py-6">
+                        <div className="flex items-center gap-3">
+                          <span className="text-sm font-black text-white">#{record.order_number}</span>
+                          {expandedId === record.id ? <Minus size={12} className="text-pink-500" /> : <Plus size={12} className="text-neutral-700 group-hover:text-pink-500" />}
+                        </div>
+                      </td>
+                      <td className="px-8 py-6">
+                         <span className={`px-4 py-1.5 rounded-full text-[9px] font-black uppercase tracking-widest border ${
+                           record.payment_method === 'cash' ? 'bg-green-500/10 border-green-500/20 text-green-500' : 'bg-blue-500/10 border-blue-500/20 text-blue-500'
+                         }`}>
+                           {record.payment_method}
+                         </span>
+                      </td>
+                      <td className="px-8 py-6 text-right">
+                        <span className="text-lg font-black text-white italic">₱{record.total_amount.toFixed(2)}</span>
+                      </td>
+                      <td className="px-8 py-6 text-right text-neutral-500 text-[10px] font-bold">
+                        {new Date(record.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                      </td>
+                    </tr>
+                    {expandedId === record.id && (
+                      <tr className="bg-white/[0.02] border-b border-white/5 animate-in slide-in-from-top-2 duration-300">
+                        <td colSpan={4} className="px-8 py-6">
+                          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
+                            {record.order_items.map((item, idx) => (
+                              <div key={idx} className="flex items-center justify-between p-3 bg-black/40 rounded-xl border border-white/5">
+                                <span className="text-xs font-black uppercase text-neutral-400">{item.menu_items?.name}</span>
+                                <span className="text-xs font-black text-pink-500">{item.quantity}x</span>
+                              </div>
+                            ))}
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                  </React.Fragment>
                 ))}
               </tbody>
             </table>
