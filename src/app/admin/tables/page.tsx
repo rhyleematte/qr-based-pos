@@ -5,14 +5,13 @@ export const dynamic = 'force-dynamic';
 import { useEffect, useState } from 'react';
 import { supabase } from '@/lib/supabase';
 import { QRCodeSVG } from 'qrcode.react';
-import { Table, Plus, Smartphone, Globe, Info, Settings2, Printer, CheckSquare, Square, Zap, RefreshCw } from 'lucide-react';
+import { Table, Plus, Globe, Info, Settings2, Printer, CheckSquare, Square } from 'lucide-react';
 
 
 interface RestaurantTable {
   id: string;
   table_number: string;
   qr_code_id: string;
-  url_type: 'local' | 'online';
 }
 
 export default function AdminTables() {
@@ -22,44 +21,21 @@ export default function AdminTables() {
   const [submitting, setSubmitting] = useState(false);
   const [tableNumber, setTableNumber] = useState('');
   const [qrCodeId, setQrCodeId] = useState('');
-  const [urlType, setUrlType] = useState<'local' | 'online'>('online');
   const [selectedTables, setSelectedTables] = useState<Set<string>>(new Set());
   const [printing, setPrinting] = useState(false);
-  const [filter, setFilter] = useState<'all' | 'local' | 'online'>('all');
 
-  const [localBaseUrl, setLocalBaseUrl] = useState('http://192.168.1.6:3000');
   const [onlineBaseUrl, setOnlineBaseUrl] = useState('https://qr-based-pos.vercel.app');
   const [showSettings, setShowSettings] = useState(false);
 
   useEffect(() => {
     fetchTables();
-    const local = localStorage.getItem('qr_local_url');
     const online = localStorage.getItem('qr_online_url');
-    if (local) setLocalBaseUrl(local);
     if (online) setOnlineBaseUrl(online);
   }, []);
-
-  function saveLocalUrl(url: string) {
-    setLocalBaseUrl(url);
-    localStorage.setItem('qr_local_url', url);
-  }
 
   function saveOnlineUrl(url: string) {
     setOnlineBaseUrl(url);
     localStorage.setItem('qr_online_url', url);
-  }
-
-  async function autoDetectIp() {
-    try {
-      const res = await fetch('/api/get-local-ip');
-      const data = await res.json();
-      if (data.ip && data.ip !== '127.0.0.1') {
-        const newUrl = `http://${data.ip}:3000`;
-        saveLocalUrl(newUrl);
-      }
-    } catch (err) {
-      console.error('Failed to detect local IP:', err);
-    }
   }
 
 
@@ -84,14 +60,12 @@ export default function AdminTables() {
     const { error } = await supabase.from('restaurant_tables').insert([
       { 
         table_number: tableNumber, 
-        qr_code_id: qrCodeId || `T${sanitizedTableNumber}-${Math.random().toString(36).substr(2, 6).toUpperCase()}`,
-        url_type: urlType
+        qr_code_id: qrCodeId || `T${sanitizedTableNumber}-${Math.random().toString(36).substr(2, 6).toUpperCase()}`
       }
     ]);
     if (!error) {
       setTableNumber('');
       setQrCodeId('');
-      setUrlType('online');
       setShowModal(false);
       fetchTables();
     }
@@ -220,69 +194,35 @@ export default function AdminTables() {
           <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
             <div className="space-y-4">
               <h3 className="text-sm font-bold text-white uppercase tracking-widest flex items-center gap-2">
-                <Globe size={16} className="text-pink-500" /> QR Base URLs
+                <Globe size={16} className="text-pink-500" /> QR Base URL
               </h3>
-              
-              <div className="space-y-4">
-                <div className="relative group">
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="text-[10px] text-white font-black uppercase tracking-widest flex items-center gap-1.5">
-                      <Zap size={10} className="text-yellow-500" /> Local Network Link
-                    </label>
-                    <span className="text-[8px] bg-neutral-800 text-neutral-500 px-1.5 py-0.5 rounded font-bold">STAFF / TESTING</span>
-                  </div>
-                  <div className="flex gap-2">
-                    <input 
-                      type="text" 
-                      value={localBaseUrl}
-                      onChange={e => saveLocalUrl(e.target.value)}
-                      className="flex-1 bg-neutral-950 border border-neutral-800 rounded-xl px-4 py-3 text-white focus:outline-none focus:border-pink-500 transition-all text-sm"
-                      placeholder="http://ipv4-address:3000"
-                    />
-                    <button
-                      onClick={autoDetectIp}
-                      className="px-4 bg-neutral-800 hover:bg-neutral-700 text-neutral-400 hover:text-white rounded-xl transition-all border border-neutral-700 group flex items-center gap-2"
-                      title="Auto-detect Local IP"
-                    >
-                      <RefreshCw size={16} className="group-active:rotate-180 transition-transform duration-500" />
-                      <span className="text-[10px] font-bold uppercase whitespace-nowrap">Auto Connect</span>
-                    </button>
-                  </div>
-
-                  <p className="text-[9px] text-neutral-500 mt-1.5 flex items-center gap-1">
-                    <Info size={10} /> Use your computer's local IP (e.g. 192.168.x.x) to test with phones on the same Wi-Fi.
-                  </p>
+              <div className="relative group">
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-[10px] text-white font-black uppercase tracking-widest flex items-center gap-1.5">
+                    <Globe size={10} className="text-blue-500" /> Production / Online Link
+                  </label>
+                  <span className="text-[8px] bg-pink-500/20 text-pink-400 px-1.5 py-0.5 rounded font-bold">PUBLIC CUSTOMERS</span>
                 </div>
-
-                <div className="relative group">
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="text-[10px] text-white font-black uppercase tracking-widest flex items-center gap-1.5">
-                      <Globe size={10} className="text-blue-500" /> Production / Online Link
-                    </label>
-                    <span className="text-[8px] bg-pink-500/20 text-pink-400 px-1.5 py-0.5 rounded font-bold">PUBLIC CUSTOMERS</span>
-                  </div>
-                  <input 
-                    type="text" 
-                    value={onlineBaseUrl}
-                    onChange={e => saveOnlineUrl(e.target.value)}
-                    className="w-full bg-neutral-950 border border-neutral-800 rounded-xl px-4 py-3 text-white focus:outline-none focus:border-pink-500 transition-all text-sm"
-                    placeholder="https://your-domain.vercel.app"
-                  />
-                  <p className="text-[9px] text-neutral-500 mt-1.5 flex items-center gap-1">
-                    <Info size={10} /> Use your Vercel URL (https://qr-based-pos.vercel.app) for your actual customers.
-                  </p>
-                </div>
+                <input 
+                  type="text" 
+                  value={onlineBaseUrl}
+                  onChange={e => saveOnlineUrl(e.target.value)}
+                  className="w-full bg-neutral-950 border border-neutral-800 rounded-xl px-4 py-3 text-white focus:outline-none focus:border-pink-500 transition-all text-sm"
+                  placeholder="https://your-domain.vercel.app"
+                />
+                <p className="text-[9px] text-neutral-500 mt-1.5 flex items-center gap-1">
+                  <Info size={10} /> Your Vercel/production URL used in all customer QR codes.
+                </p>
               </div>
             </div>
-            
             <div className="p-4 bg-neutral-950 border border-neutral-800 rounded-2xl flex items-start gap-4 h-fit">
               <div className="w-10 h-10 rounded-full bg-pink-500/10 flex items-center justify-center shrink-0">
                 <Info size={18} className="text-pink-500" />
               </div>
               <div>
-                <h4 className="text-xs font-bold text-white uppercase mb-1">Dual Environment</h4>
+                <h4 className="text-xs font-bold text-white uppercase mb-1">Online Only</h4>
                 <p className="text-xs text-neutral-500 leading-normal">
-                  You can now manage both local and online table links simultaneously. Use <strong>Local</strong> for internal testing and <strong>Online</strong> for customer-facing deployment.
+                  All QR codes point to your production URL. Customers scan to access the online ordering system directly.
                 </p>
               </div>
             </div>
@@ -292,22 +232,6 @@ export default function AdminTables() {
 
       <div className="flex items-center justify-between mb-6">
         <h2 className="text-sm font-bold text-neutral-500 uppercase tracking-widest">Active Tables</h2>
-        
-        <div className="flex p-1 bg-neutral-900 border border-neutral-800 rounded-lg">
-          {(['all', 'local', 'online'] as const).map((t) => (
-            <button
-              key={t}
-              onClick={() => setFilter(t)}
-              className={`px-4 py-1.5 rounded-md text-[10px] font-black uppercase tracking-wider transition-all ${
-                filter === t 
-                  ? 'bg-pink-500 text-white shadow-lg' 
-                  : 'text-neutral-500 hover:text-neutral-300'
-              }`}
-            >
-              {t}
-            </button>
-          ))}
-        </div>
       </div>
 
       {/* Grid */}
@@ -326,10 +250,7 @@ export default function AdminTables() {
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
           {tables
-            .filter(t => filter === 'all' || t.url_type === filter)
-            .map((table) => {
-              const tableBaseUrl = table.url_type === 'local' ? localBaseUrl : onlineBaseUrl;
-              return (
+            .map((table) => (
               <div
                 key={table.id}
                 className={`bg-neutral-900 border transition-all group overflow-hidden relative rounded-3xl p-6 ${
@@ -338,13 +259,6 @@ export default function AdminTables() {
                     : 'border-neutral-800 hover:border-neutral-700'
                 }`}
               >
-                {/* Type Badge */}
-                <div className={`absolute top-0 right-12 px-3 py-1 rounded-bl-xl text-[8px] font-black uppercase tracking-widest ${
-                  table.url_type === 'local' ? 'bg-blue-500/10 text-blue-400' : 'bg-pink-500/10 text-pink-400'
-                }`}>
-                  {table.url_type}
-                </div>
-
                 {/* Checkbox and Header */}
                 <div className="flex items-start justify-between mb-6">
                   <div className="flex items-center gap-4">
@@ -378,7 +292,7 @@ export default function AdminTables() {
               <div className="flex flex-col items-center">
                   <div className="bg-white p-4 rounded-3xl shadow-2xl group-hover:scale-105 transition-transform duration-500">
                     <QRCodeSVG 
-                      value={`${tableBaseUrl}/menu/${table.qr_code_id}`} 
+                      value={`${onlineBaseUrl}/menu/${table.qr_code_id}`} 
                       size={140}
                       level="H"
                       includeMargin={false}
@@ -386,11 +300,11 @@ export default function AdminTables() {
                   </div>
                   <div className="mt-4 flex flex-col gap-2">
                     <a 
-                      href={`${tableBaseUrl}/menu/${table.qr_code_id}`} 
+                      href={`${onlineBaseUrl}/menu/${table.qr_code_id}`} 
                       target="_blank"
                       className="text-[10px] font-bold text-neutral-500 hover:text-pink-500 hover:underline transition-all text-center break-all max-w-[180px]"
                     >
-                      {tableBaseUrl}/menu/{table.qr_code_id} ↗
+                      {onlineBaseUrl}/menu/{table.qr_code_id} ↗
                     </a>
                   </div>
               </div>
@@ -398,8 +312,7 @@ export default function AdminTables() {
               {/* Background Glow */}
               <div className="absolute -bottom-10 -right-10 w-32 h-32 bg-pink-500/5 blur-3xl rounded-full" />
               </div>
-              );
-            })}
+            ))}
         </div>
       )}
 
@@ -407,27 +320,24 @@ export default function AdminTables() {
       <div className="hidden print-container">
         {tables
           .filter(t => selectedTables.has(t.id))
-          .map(table => {
-            const tableBaseUrl = table.url_type === 'local' ? localBaseUrl : onlineBaseUrl;
-            return (
+          .map(table => (
             <div key={table.id} className="qr-card-print">
-              <h2 style={{ fontSize: '24px', fontWeight: '900', marginBottom: '10px' }}>TABLE {table.table_number} ({table.url_type.toUpperCase()})</h2>
+              <h2 style={{ fontSize: '24px', fontWeight: '900', marginBottom: '10px' }}>TABLE {table.table_number}</h2>
               <div style={{ background: 'white', padding: '10px' }}>
                 <QRCodeSVG 
-                  value={`${tableBaseUrl}/menu/${table.qr_code_id}`} 
+                  value={`${onlineBaseUrl}/menu/${table.qr_code_id}`} 
                   size={200}
                   level="H"
                 />
               </div>
               <p style={{ fontSize: '12px', marginTop: '15px', color: '#666', wordBreak: 'break-all', textAlign: 'center' }}>
-                {tableBaseUrl}/menu/{table.qr_code_id}
+                {onlineBaseUrl}/menu/{table.qr_code_id}
               </p>
               <p style={{ fontSize: '10px', marginTop: '5px', fontWeight: 'bold', color: '#999', letterSpacing: '2px' }}>
                 SCAN TO ORDER
               </p>
             </div>
-            );
-          })}
+          ))}
       </div>
 
       {/* Modal */}
@@ -456,31 +366,6 @@ export default function AdminTables() {
                   required
                   autoFocus
                 />
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-neutral-400 mb-2 uppercase tracking-wider">URL Type</label>
-                <div className="grid grid-cols-2 gap-3">
-                  {(['online', 'local'] as const).map((t) => (
-                    <button
-                      key={t}
-                      type="button"
-                      onClick={() => setUrlType(t)}
-                      className={`py-3 rounded-xl border-2 text-xs font-bold uppercase tracking-widest transition-all ${
-                        urlType === t 
-                          ? 'border-pink-500 bg-pink-500/10 text-pink-400' 
-                          : 'border-neutral-800 bg-neutral-900 text-neutral-500 hover:border-neutral-700'
-                      }`}
-                    >
-                      {t} Link
-                    </button>
-                  ))}
-                </div>
-                <p className="text-[10px] text-neutral-500 mt-2">
-                  {urlType === 'local' 
-                    ? 'Target: http://192.168.1.6:3000...' 
-                    : 'Target: https://qr-based-pos.vercel.app...'}
-                </p>
               </div>
 
               <div>

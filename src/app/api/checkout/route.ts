@@ -36,14 +36,6 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'No active payment gateway found for this store' }, { status: 500 });
     }
 
-    let checkoutUrl = '';
-    let referenceId = '';
-
-    const host = req.headers.get('host') || 'localhost:3000';
-    const protocol = process.env.NODE_ENV === 'development' ? 'http' : 'https';
-    // Instead of redirecting blindly back to menu, redirect to a generic success page or just back to the menu
-    const successUrl = `${protocol}://${host}/menu`;
-
     const provider = (config.provider || 'paymongo').toLowerCase();
 
     // 3. Process based on Provider
@@ -52,63 +44,131 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: 'PayMongo requires a minimum transaction amount of ₱100.00' }, { status: 400 });
       }
 
-      const authHeader = `Basic ${Buffer.from(config.secret_key + ':').toString('base64')}`;
+      const auth = `Basic ${Buffer.from(config.secret_key + ':').toString('base64')}`;
       const amountInCents = Math.round(order.total_amount * 100);
-      
-      // Map frontend payment type to PayMongo method types
-      let methodType = 'gcash';
-      if (paymentType === 'paymaya') methodType = 'paymaya';
-      else if (paymentType === 'grab_pay') methodType = 'grab_pay';
-      else if (paymentType === 'visa') methodType = 'card';
-      else if (paymentType === 'instapay') methodType = 'qrph';
-      else if (paymentType === 'bank_transfer') methodType = 'dob';
 
-      const response = await fetch('https://api.paymongo.com/v1/checkout_sessions', {
+      // Helper: scan every known field path PayMongo might use for QR PH
+      function extractQr(na: any): { type: 'url' | 'data'; value: string } | null {
+        if (!na) return null;
+        // Prefer raw EMV string — renders as crisp vector via QRCodeSVG (better scan rate)
+        const raw =
+          na?.code?.data ||
+          na?.qr_code?.data || na?.qr_code?.value ||
+          na?.qr_code?.content || na?.qr_code?.qr_string;
+        if (raw && typeof raw === 'string') return { type: 'data', value: raw };
+        if (typeof na?.qr_code === 'string' && na.qr_code.length > 0) return { type: 'data', value: na.qr_code };
+        // Fall back to image URL if no raw data available
+        const imageUrl =
+          na?.code?.image_url || na?.code?.test_url ||
+          na?.qr_code?.image_url || na?.qr_code?.url ||
+          na?.qr_code_url || na?.image_url || na?.url;
+        if (imageUrl && typeof imageUrl === 'string') return { type: 'url', value: imageUrl };
+        return null;
+      }
+
+      const host = req.headers.get('host') || 'localhost:3000';
+      const protocol = process.env.NODE_ENV === 'development' ? 'http' : 'https';
+      const returnUrl = `${protocol}://${host}/menu`;
+
+      // ── Step 1: Create Payment Intent ──────────────────────────────────────
+      const intentRes = await fetch('https://api.paymongo.com/v1/payment_intents', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': authHeader
-        },
+        headers: { 'Content-Type': 'application/json', 'Authorization': auth },
         body: JSON.stringify({
           data: {
             attributes: {
-              send_email_receipt: true,
-              show_description: true,
-              show_line_items: true,
-              description: `Order #${order.order_number} at ${config.name}`,
-              line_items: [
-                {
-                  amount: amountInCents,
-                  currency: 'PHP',
-                  name: `Order #${order.order_number}`,
-                  quantity: 1
-                }
-              ],
-              payment_method_types: [methodType],
-              success_url: successUrl,
-              cancel_url: successUrl
+              amount: amountInCents,
+              currency: 'PHP',
+              payment_method_allowed: ['qrph'],
+              capture_type: 'automatic',
+              description: `Order #${order.order_number} at ${config.name}`
             }
           }
         })
       });
+      const intentData = await intentRes.json();
+      if (!intentRes.ok) throw new Error(intentData.errors?.[0]?.detail || 'Failed to create payment intent');
+      const paymentIntentId: string = intentData.data.id;
+      const clientKey: string = intentData.data.attributes.client_key;
+      console.log('[PayMongo] intent created:', paymentIntentId);
 
-      const pmData = await response.json();
-      if (!response.ok) {
-        throw new Error(pmData.errors?.[0]?.detail || 'PayMongo API Error');
+      // ── Step 2: Create QR PH Payment Method (server-side, secret key) ──────
+      const pmRes = await fetch('https://api.paymongo.com/v1/payment_methods', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': auth },
+        body: JSON.stringify({ data: { attributes: { type: 'qrph' } } })
+      });
+      const pmData = await pmRes.json();
+      if (!pmRes.ok) throw new Error(pmData.errors?.[0]?.detail || 'Failed to create payment method');
+      const paymentMethodId: string = pmData.data.id;
+      console.log('[PayMongo] payment method created:', paymentMethodId);
+
+      // ── Step 3: Attach → triggers QR code generation ───────────────────────
+      const attachRes = await fetch(`https://api.paymongo.com/v1/payment_intents/${paymentIntentId}/attach`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': auth },
+        body: JSON.stringify({
+          data: {
+            attributes: {
+              payment_method: paymentMethodId,
+              return_url: returnUrl,
+              client_key: clientKey
+            }
+          }
+        })
+      });
+      const attachData = await attachRes.json();
+      if (!attachRes.ok) throw new Error(attachData.errors?.[0]?.detail || 'Failed to attach payment method');
+      console.log('[PayMongo] attach status:', attachData.data?.attributes?.status);
+      console.log('[PayMongo] attach next_action:', JSON.stringify(attachData.data?.attributes?.next_action));
+
+      // ── Step 4: Extract QR — retry GET if not in attach response ───────────
+      let qrCodeUrl: string | null = null;
+      let qrRawData: string | null = null;
+
+      let qrResult = extractQr(attachData.data?.attributes?.next_action);
+      if (qrResult?.type === 'url') qrCodeUrl = qrResult.value;
+      if (qrResult?.type === 'data') qrRawData = qrResult.value;
+
+      // PayMongo sometimes generates the QR async — retry GET up to 4 times
+      for (let attempt = 0; attempt < 4 && !qrCodeUrl && !qrRawData; attempt++) {
+        await new Promise(r => setTimeout(r, 600));
+        const getRes = await fetch(`https://api.paymongo.com/v1/payment_intents/${paymentIntentId}`, {
+          headers: { 'Content-Type': 'application/json', 'Authorization': auth }
+        });
+        const getData = await getRes.json();
+        const na = getData.data?.attributes?.next_action;
+        console.log(`[PayMongo] GET attempt ${attempt + 1} status:`, getData.data?.attributes?.status);
+        console.log(`[PayMongo] GET attempt ${attempt + 1} next_action:`, JSON.stringify(na));
+        qrResult = extractQr(na);
+        if (qrResult?.type === 'url') qrCodeUrl = qrResult.value;
+        if (qrResult?.type === 'data') qrRawData = qrResult.value;
       }
 
-      checkoutUrl = pmData.data.attributes.checkout_url;
-      referenceId = pmData.data.id;
+      if (!qrCodeUrl && !qrRawData) {
+        return NextResponse.json({
+          error: 'PayMongo did not return a QR code. Check your server logs for the raw next_action.',
+        }, { status: 500 });
+      }
+
+      // Update order with payment details
+      await supabase.from('orders').update({
+        payment_provider: 'paymongo',
+        payment_reference_id: paymentIntentId,
+        payment_url: qrCodeUrl || qrRawData
+      }).eq('id', order.id);
+
+      return NextResponse.json({ qrCodeUrl, qrRawData, paymentIntentId, clientKey, orderId: order.id });
 
     } else if (provider === 'xendit') {
       const authHeader = `Basic ${Buffer.from(config.secret_key + ':').toString('base64')}`;
-      
+      const host = req.headers.get('host') || 'localhost:3000';
+      const protocol = process.env.NODE_ENV === 'development' ? 'http' : 'https';
+      const successUrl = `${protocol}://${host}/menu`;
+
       const response = await fetch('https://api.xendit.co/v2/invoices', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': authHeader
-        },
+        headers: { 'Content-Type': 'application/json', 'Authorization': authHeader },
         body: JSON.stringify({
           external_id: `order_${order.id}`,
           amount: Number(order.total_amount),
@@ -116,26 +176,21 @@ export async function POST(req: NextRequest) {
           success_redirect_url: successUrl
         })
       });
-
       const xlData = await response.json();
       if (!response.ok) {
         throw new Error(xlData.message || 'Xendit API Error');
       }
 
-      checkoutUrl = xlData.invoice_url;
-      referenceId = xlData.id;
+      await supabase.from('orders').update({
+        payment_provider: 'xendit',
+        payment_reference_id: xlData.id,
+        payment_url: xlData.invoice_url
+      }).eq('id', order.id);
+
+      return NextResponse.json({ checkoutUrl: xlData.invoice_url });
     } else {
       return NextResponse.json({ error: `Unsupported provider: ${provider}` }, { status: 400 });
     }
-
-    // 4. Update Order with payment details
-    await supabase.from('orders').update({
-      payment_provider: provider,
-      payment_reference_id: referenceId,
-      payment_url: checkoutUrl
-    }).eq('id', order.id);
-
-    return NextResponse.json({ checkoutUrl });
 
   } catch (error: any) {
     console.error('Checkout API Error:', error);

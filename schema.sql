@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS menu_item_combos (
 );
 
 -- Tables in the restaurant
+-- NOTE: The url_type column (local/online) is deprecated. All QR codes now use the online URL only.
 CREATE TABLE IF NOT EXISTS restaurant_tables (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     seller_id UUID REFERENCES auth.users DEFAULT auth.uid(),
@@ -87,6 +88,9 @@ ALTER TABLE orders ADD COLUMN IF NOT EXISTS custom_table_number TEXT;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS notes TEXT;
 
 -- Payment Configs table
+-- NOTE: As of the QR PH-only update, the system exclusively uses QR PH for online payments.
+-- The following columns are deprecated but kept for backward compatibility:
+-- gcash_enabled, maya_enabled, grabpay_enabled, visa_enabled, instapay_enabled, bank_transfer_enabled
 CREATE TABLE IF NOT EXISTS payment_configs (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     seller_id UUID REFERENCES auth.users DEFAULT auth.uid(),

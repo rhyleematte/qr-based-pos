@@ -2,7 +2,8 @@
 
 import { useEffect, useState, useRef } from 'react';
 import { supabase } from '@/lib/supabase';
-import { Utensils, ShoppingBag, Plus, Minus, Check, Edit3, Settings, Camera, Loader2, Trash2, ToggleLeft, ToggleRight, ShieldCheck, X, Pencil } from 'lucide-react';
+import { Utensils, ShoppingBag, Plus, Minus, Check, Edit3, Settings, Camera, Loader2, Trash2, ToggleLeft, ToggleRight, ShieldCheck, X, Pencil, QrCode, RefreshCw } from 'lucide-react';
+import { QRCodeSVG } from 'qrcode.react';
 import Link from 'next/link';
 import { Card, CardContent } from '@/components/ui/card';
 import { UserNav } from '@/components/admin/user-nav';
@@ -59,10 +60,23 @@ export default function Storefront({ qrCodeId, sellerParamId }: StorefrontProps)
   const [cart, setCart] = useState<CartItem[]>([]);
   const [showCart, setShowCart] = useState(false);
   const [orderStatus, setOrderStatus] = useState<'idle' | 'submitting' | 'success'>('idle');
-  const [paymentMethod, setPaymentMethod] = useState<'cash' | 'gcash' | 'paymaya' | 'grab_pay' | 'visa' | 'instapay' | 'bank_transfer'>('cash');
-  const [activePaymentConfig, setActivePaymentConfig] = useState<any>(null);
   const [selectedItem, setSelectedItem] = useState<MenuItem | null>(null);
   const [showVariantModal, setShowVariantModal] = useState(false);
+
+  // ── QR Payment Modal ───────────────────
+  const [qrModal, setQrModal] = useState<{
+    open: boolean;
+    qrCodeUrl: string | null;
+    qrRawData: string | null;
+    paymentIntentId: string;
+    clientKey: string;
+    orderId: string;
+    orderNumber?: number;
+    amount: number;
+    pollStatus: 'waiting' | 'succeeded' | 'error';
+  } | null>(null);
+  const qrPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const qrExpiryRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // ── Filters ────────────────────────────
   const [activeCategoryId, setActiveCategoryId] = useState<string | 'all'>('all');
@@ -110,6 +124,13 @@ export default function Storefront({ qrCodeId, sellerParamId }: StorefrontProps)
   const [showAddCat, setShowAddCat] = useState(false);
   const [newCatName, setNewCatName] = useState('');
   const [submittingCat, setSubmittingCat] = useState(false);
+
+  // ── Cleanup QR poll on unmount ─────────
+  useEffect(() => {
+    return () => {
+      if (qrPollRef.current) clearInterval(qrPollRef.current);
+    };
+  }, []);
 
   // ── 1. Init: Resolve Seller ID ──────────
   useEffect(() => {
@@ -171,12 +192,11 @@ export default function Storefront({ qrCodeId, sellerParamId }: StorefrontProps)
       setAdminMode(true);
     }
 
-    const [menuRes, catRes, varRes, profRes, configRes] = await Promise.all([
+    const [menuRes, catRes, varRes, profRes] = await Promise.all([
       supabase.from('menu_items').select('*').eq('seller_id', resolvedSellerId).order('name'),
       supabase.from('categories').select('*').eq('seller_id', resolvedSellerId).order('created_at'),
       supabase.from('menu_item_variants').select('*'),
       supabase.from('profiles').select('*').eq('id', resolvedSellerId).maybeSingle(),
-      supabase.from('payment_configs').select('*').eq('seller_id', resolvedSellerId).eq('is_live', true).maybeSingle(),
     ]);
 
     if (menuRes.data) setMenuItems(menuRes.data);
@@ -185,7 +205,6 @@ export default function Storefront({ qrCodeId, sellerParamId }: StorefrontProps)
       if (catRes.data.length > 0 && !addCatId) setAddCatId(catRes.data[0].id);
     }
     if (varRes.data) setVariants(varRes.data);
-    if (configRes.data) setActivePaymentConfig(configRes.data);
 
     if (profRes.data) {
       setSellerProfile(profRes.data);
@@ -259,6 +278,13 @@ export default function Storefront({ qrCodeId, sellerParamId }: StorefrontProps)
 
   async function handleCheckout() {
     if (cart.length === 0 || orderStatus === 'submitting' || !table) return;
+    
+    // Enforce minimum amount for QR PH
+    if (totalAmount < 100) {
+      alert('Minimum order amount is ₱100.00 for online payment.');
+      return;
+    }
+    
     setOrderStatus('submitting');
 
     const { data: order, error: orderErr } = await supabase
@@ -267,8 +293,8 @@ export default function Storefront({ qrCodeId, sellerParamId }: StorefrontProps)
         seller_id: table.seller_id,
         table_id: table.id,
         total_amount: totalAmount,
-        payment_method: paymentMethod,
-        status: 'pending'
+        payment_method: 'qrph',
+        status: 'awaiting_payment'
       }])
       .select()
       .single();
@@ -294,33 +320,81 @@ export default function Storefront({ qrCodeId, sellerParamId }: StorefrontProps)
       alert('Failed to add items: ' + itemsErr.message);
       setOrderStatus('idle');
     } else {
-      if (paymentMethod !== 'cash') {
-        try {
-          const res = await fetch('/api/checkout', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ orderId: order.id, sellerId: table.seller_id, paymentType: paymentMethod }),
+      try {
+        const res = await fetch('/api/checkout', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ orderId: order.id, sellerId: table.seller_id, paymentType: 'qrph' }),
+        });
+        const result = await res.json();
+        if (!res.ok) throw new Error(result.error || 'Failed to generate QR code');
+
+        if (result.qrCodeUrl || result.qrRawData) {
+          // Open QR modal — no redirect
+          setQrModal({
+            open: true,
+            qrCodeUrl: result.qrCodeUrl || null,
+            qrRawData: result.qrRawData || null,
+            paymentIntentId: result.paymentIntentId,
+            clientKey: result.clientKey,
+            orderId: result.orderId,
+            orderNumber: order.order_number,
+            amount: totalAmount,
+            pollStatus: 'waiting',
           });
-          const result = await res.json();
-          if (!res.ok) throw new Error(result.error || 'Failed to generate payment link');
-          if (result.checkoutUrl) {
-            window.location.href = result.checkoutUrl;
-            return;
-          }
-        } catch (err: any) {
-          alert('Failed to initialize online payment: ' + err.message);
+          setCart([]);
+          setShowCart(false);
           setOrderStatus('idle');
+          startQrPolling(result.paymentIntentId, result.clientKey, table.seller_id);
           return;
         }
-      }
 
-      setOrderStatus('success');
-      setCart([]);
-      setTimeout(() => {
+      } catch (err: any) {
+        alert('Failed to initialize online payment: ' + err.message);
         setOrderStatus('idle');
-        setShowCart(false);
-      }, 3000);
+        return;
+      }
     }
+  }
+
+  function startQrPolling(paymentIntentId: string, clientKey: string, sellerId: string) {
+    if (!paymentIntentId || !sellerId) return;
+    if (qrPollRef.current) clearInterval(qrPollRef.current);
+    if (qrExpiryRef.current) clearTimeout(qrExpiryRef.current);
+
+    qrPollRef.current = setInterval(async () => {
+      try {
+        const res = await fetch(
+          `/api/payment-status?paymentIntentId=${paymentIntentId}&clientKey=${encodeURIComponent(clientKey)}&sellerId=${sellerId}`
+        );
+        const data = await res.json();
+        if (data.status === 'succeeded') {
+          clearInterval(qrPollRef.current!);
+          qrPollRef.current = null;
+          if (qrExpiryRef.current) { clearTimeout(qrExpiryRef.current); qrExpiryRef.current = null; }
+          setQrModal(prev => prev ? { ...prev, pollStatus: 'succeeded' } : null);
+          setTimeout(() => setQrModal(null), 4000);
+        } else if (data.status === 'payment_error' || data.status === 'expired') {
+          clearInterval(qrPollRef.current!);
+          qrPollRef.current = null;
+          if (qrExpiryRef.current) { clearTimeout(qrExpiryRef.current); qrExpiryRef.current = null; }
+          setQrModal(prev => prev ? { ...prev, pollStatus: 'error' } : null);
+        }
+      } catch (_) {}
+    }, 3000);
+
+    // QR PH codes expire after 30 minutes — auto-fail if not paid
+    qrExpiryRef.current = setTimeout(() => {
+      if (qrPollRef.current) { clearInterval(qrPollRef.current); qrPollRef.current = null; }
+      qrExpiryRef.current = null;
+      setQrModal(prev => prev && prev.pollStatus === 'waiting' ? { ...prev, pollStatus: 'error' } : prev);
+    }, 30 * 60 * 1000);
+  }
+
+  function closeQrModal() {
+    if (qrPollRef.current) { clearInterval(qrPollRef.current); qrPollRef.current = null; }
+    if (qrExpiryRef.current) { clearTimeout(qrExpiryRef.current); qrExpiryRef.current = null; }
+    setQrModal(null);
   }
 
   // ── 4. Admin Actions ────────────────────
@@ -898,53 +972,22 @@ export default function Storefront({ qrCodeId, sellerParamId }: StorefrontProps)
 
                 <div className="pt-8 border-t border-neutral-800 space-y-6">
                   
-                  {/* Payment Method Selector */}
+                  {/* Payment Info */}
                   <div className="space-y-3">
                     <label className="text-[10px] font-black uppercase tracking-widest text-neutral-500">Payment Method</label>
-                    <div className="grid grid-cols-2 gap-3">
-                      <button 
-                        onClick={() => setPaymentMethod('cash')}
-                        className={`py-3 px-4 rounded-2xl border text-xs font-black tracking-widest uppercase transition-all ${
-                          paymentMethod === 'cash' 
-                            ? 'border-[var(--primary)] bg-[var(--primary)]/10 text-[var(--primary)] shadow-inner' 
-                            : 'border-neutral-800 bg-neutral-900 text-neutral-500 hover:text-white'
-                        }`}
-                      >
-                        Counter / Cash
-                      </button>
-
-                      {/* Online Methods - Filtered by Admin Config */}
-                      {[
-                        { id: 'gcash', label: 'GCash', key: 'gcash_enabled', color: 'blue-500' },
-                        { id: 'paymaya', label: 'Maya', key: 'maya_enabled', color: 'green-500' },
-                        { id: 'grab_pay', label: 'GrabPay', key: 'grabpay_enabled', color: 'purple-500' },
-                        { id: 'visa', label: 'Visa / Card', key: 'visa_enabled', color: 'pink-500' },
-                        { id: 'instapay', label: 'InstaPay', key: 'instapay_enabled', color: 'orange-500' },
-                        { id: 'bank_transfer', label: 'Bank Transfer', key: 'bank_transfer_enabled', color: 'neutral-400' },
-                      ].map((m) => {
-                        // If no config or method is enabled, show it (default to what we had before)
-                        // But actually, we want to hide if config exists and it's false.
-                        const isEnabled = activePaymentConfig ? activePaymentConfig[m.key] : ['gcash', 'paymaya', 'grab_pay'].includes(m.id);
-                        if (!isEnabled) return null;
-
-                        return (
-                          <button 
-                            key={m.id}
-                            disabled={totalAmount < 100}
-                            onClick={() => setPaymentMethod(m.id as any)}
-                            className={`py-3 px-4 rounded-2xl border text-xs font-black tracking-widest uppercase transition-all disabled:opacity-50 disabled:cursor-not-allowed ${
-                              paymentMethod === m.id 
-                                ? `border-${m.color} bg-${m.color}/10 text-${m.color} shadow-inner` 
-                                : `border-neutral-800 bg-neutral-900 text-neutral-500 hover:text-white hover:border-${m.color}/50`
-                            }`}
-                          >
-                            {m.label}
-                          </button>
-                        );
-                      })}
+                    <div className="p-4 bg-[var(--primary)]/10 border border-[var(--primary)]/20 rounded-2xl">
+                      <div className="flex items-center gap-3">
+                        <div className="w-10 h-10 bg-[var(--primary)] rounded-xl flex items-center justify-center text-black font-black text-xs shrink-0">
+                          QR
+                        </div>
+                        <div>
+                          <p className="text-sm font-black text-white uppercase tracking-tight">QR PH Payment</p>
+                          <p className="text-[10px] text-neutral-400 font-medium">Secure online payment via PayMongo</p>
+                        </div>
+                      </div>
                     </div>
                     {totalAmount > 0 && totalAmount < 100 && (
-                      <p className="text-[10px] text-red-500/80 font-bold italic pt-1">⚠️ Minimum ₱100 required for Online Payments. Please add more items!</p>
+                      <p className="text-[10px] text-red-500/80 font-bold italic pt-1">⚠️ Minimum ₱100 required for online payment. Please add more items!</p>
                     )}
                   </div>
 
@@ -954,6 +997,108 @@ export default function Storefront({ qrCodeId, sellerParamId }: StorefrontProps)
                   </div>
                   <button onClick={handleCheckout} disabled={orderStatus === 'submitting'} className="w-full py-5 bg-gradient-to-r from-[var(--primary)] to-[var(--primary)] rounded-2xl text-black font-black shadow-xl disabled:opacity-50">
                     {orderStatus === 'submitting' ? 'PLACING...' : 'PLACE ORDER NOW'}
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* QR Payment Modal */}
+      {qrModal?.open && (
+        <div className="fixed inset-0 bg-black/90 backdrop-blur-xl z-[200] flex items-center justify-center p-6 animate-in fade-in zoom-in duration-300">
+          <div className="bg-neutral-950 border border-white/10 rounded-[2.5rem] w-full max-w-md shadow-2xl overflow-hidden">
+
+            {qrModal.pollStatus === 'succeeded' ? (
+              /* ── Success State ── */
+              <div className="p-10 flex flex-col items-center text-center gap-4">
+                <div className="w-20 h-20 rounded-full bg-green-500/10 border-2 border-green-500 flex items-center justify-center animate-in zoom-in duration-500">
+                  <Check size={36} className="text-green-400" strokeWidth={3} />
+                </div>
+                <div>
+                  <h2 className="text-2xl font-black text-white uppercase tracking-tight">Payment Received!</h2>
+                  <p className="text-neutral-400 text-sm mt-1">Order #{qrModal.orderNumber} — ₱{qrModal.amount.toFixed(2)}</p>
+                </div>
+                <p className="text-[10px] text-neutral-500 uppercase tracking-widest">Your order is now being prepared</p>
+              </div>
+            ) : qrModal.pollStatus === 'error' ? (
+              /* ── Error / Expired State ── */
+              <div className="p-10 flex flex-col items-center text-center gap-4">
+                <div className="w-20 h-20 rounded-full bg-red-500/10 border-2 border-red-500 flex items-center justify-center animate-in zoom-in duration-500">
+                  <X size={36} className="text-red-400" strokeWidth={3} />
+                </div>
+                <div>
+                  <h2 className="text-2xl font-black text-white uppercase tracking-tight">Payment Failed</h2>
+                  <p className="text-neutral-400 text-sm mt-1">The QR code expired or the payment was not completed.</p>
+                </div>
+                <button
+                  onClick={closeQrModal}
+                  className="mt-2 px-8 py-3 bg-white/10 hover:bg-white/20 rounded-2xl text-white font-black text-sm uppercase tracking-widest transition-all"
+                >
+                  Try Again
+                </button>
+              </div>
+            ) : (
+              /* ── QR Code State ── */
+              <>
+                <div className="p-6 pb-4 border-b border-white/5 flex items-center justify-between">
+                  <div className="flex items-center gap-3">
+                    <div className="w-9 h-9 rounded-xl bg-[var(--primary)] flex items-center justify-center shrink-0">
+                      <QrCode size={18} className="text-black" />
+                    </div>
+                    <div>
+                      <h2 className="text-sm font-black text-white uppercase tracking-tight">Scan to Pay</h2>
+                      <p className="text-[10px] text-neutral-500">Order #{qrModal.orderNumber}</p>
+                    </div>
+                  </div>
+                  <button onClick={closeQrModal} className="w-8 h-8 rounded-full bg-neutral-900 hover:bg-neutral-800 flex items-center justify-center text-neutral-400 hover:text-white transition-all">
+                    <X size={15} />
+                  </button>
+                </div>
+
+                <div className="p-6 flex flex-col items-center gap-5">
+                  {/* Amount */}
+                  <div className="text-center">
+                    <p className="text-[10px] font-black uppercase tracking-widest text-neutral-500 mb-1">Total Due</p>
+                    <p className="text-4xl font-black text-[var(--primary)] tracking-tight">₱{qrModal.amount.toFixed(2)}</p>
+                  </div>
+
+                  {/* QR Code Image */}
+                  <div className="bg-white p-5 rounded-3xl shadow-2xl">
+                    {qrModal.qrCodeUrl ? (
+                      <img
+                        src={qrModal.qrCodeUrl}
+                        alt="QR PH Payment Code"
+                        className="w-72 h-72 object-contain"
+                      />
+                    ) : qrModal.qrRawData ? (
+                      <QRCodeSVG
+                        value={qrModal.qrRawData}
+                        size={288}
+                        level="M"
+                        includeMargin={false}
+                      />
+                    ) : null}
+                  </div>
+
+                  {/* Supported Apps */}
+                  <p className="text-[10px] text-neutral-500 text-center font-medium leading-relaxed">
+                    Use <strong className="text-white">GCash</strong>, <strong className="text-white">Maya</strong>, <strong className="text-white">BPI</strong>,{' '}
+                    <strong className="text-white">GoTyme</strong> or any InstaPay-supported app
+                  </p>
+
+                  {/* Status Indicator */}
+                  <div className="flex items-center gap-2 px-4 py-2 bg-neutral-900 rounded-full border border-white/5">
+                    <RefreshCw size={12} className="text-[var(--primary)] animate-spin" />
+                    <span className="text-[10px] font-black uppercase tracking-widest text-neutral-400">Waiting for payment...</span>
+                  </div>
+
+                  <button
+                    onClick={closeQrModal}
+                    className="text-[10px] font-bold text-neutral-600 hover:text-neutral-400 uppercase tracking-widest transition-colors"
+                  >
+                    Cancel Order
                   </button>
                 </div>
               </>

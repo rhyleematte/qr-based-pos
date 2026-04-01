@@ -35,14 +35,6 @@ export default function PaymentSettings() {
   const [provider, setProvider] = useState('paymongo');
   const [publicKey, setPublicKey] = useState('');
   const [secretKey, setSecretKey] = useState('');
-  
-  // Method Toggles
-  const [gcashEnabled, setGcashEnabled] = useState(true);
-  const [mayaEnabled, setMayaEnabled] = useState(true);
-  const [grabpayEnabled, setGrabpayEnabled] = useState(true);
-  const [visaEnabled, setVisaEnabled] = useState(false);
-  const [instapayEnabled, setInstapayEnabled] = useState(false);
-  const [bankTransferEnabled, setBankTransferEnabled] = useState(false);
 
   useEffect(() => {
     fetchConfigs();
@@ -78,13 +70,7 @@ export default function PaymentSettings() {
         provider: provider,
         public_key: publicKey.trim(),
         secret_key: secretKey.trim(),
-        is_live: configs.length === 0, // Make first one live by default
-        gcash_enabled: gcashEnabled,
-        maya_enabled: mayaEnabled,
-        grabpay_enabled: grabpayEnabled,
-        visa_enabled: visaEnabled,
-        instapay_enabled: instapayEnabled,
-        bank_transfer_enabled: bankTransferEnabled
+        is_live: configs.length === 0 // Make first one live by default
       }]);
 
     if (!error) {
@@ -104,17 +90,6 @@ export default function PaymentSettings() {
     // Then set this one to true
     const { error } = await supabase.from('payment_configs').update({ is_live: true }).eq('id', id);
     if (!error) fetchConfigs();
-  }
-
-  async function toggleMethod(id: string, method: string, currentValue: boolean) {
-    const { error } = await supabase
-      .from('payment_configs')
-      .update({ [method]: !currentValue })
-      .eq('id', id);
-    
-    if (!error) {
-      setConfigs(prev => prev.map(c => c.id === id ? { ...c, [method]: !currentValue } : c));
-    }
   }
 
   async function deleteConfig(id: string) {
@@ -244,34 +219,12 @@ export default function PaymentSettings() {
                   </div>
                 </div>
 
-                {/* Method Toggles */}
+                {/* Payment Method Info */}
                 <div className="mt-6 pt-6 border-t border-white/5">
-                  <label className="text-[10px] font-black text-neutral-500 uppercase tracking-[0.2em] mb-4 block">Enabled Methods</label>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-                    {[
-                      { id: 'gcash_enabled', label: 'GCash', color: 'blue' },
-                      { id: 'maya_enabled', label: 'Maya', color: 'green' },
-                      { id: 'grabpay_enabled', label: 'GrabPay', color: 'purple' },
-                      { id: 'visa_enabled', label: 'Visa / Card', color: 'pink' },
-                      { id: 'instapay_enabled', label: 'InstaPay', color: 'orange' },
-                      { id: 'bank_transfer_enabled', label: 'Bank Transfer', color: 'neutral' },
-                    ].map((method) => {
-                      const isEnabled = (config as any)[method.id];
-                      return (
-                        <button
-                          key={method.id}
-                          onClick={() => toggleMethod(config.id, method.id, isEnabled)}
-                          className={`flex items-center justify-between px-3 py-2.5 rounded-xl border transition-all text-[10px] font-black uppercase tracking-tight ${
-                            isEnabled 
-                              ? 'bg-white/5 border-white/20 text-white shadow-lg' 
-                              : 'bg-transparent border-white/5 text-neutral-600 grayscale opacity-50'
-                          }`}
-                        >
-                          {method.label}
-                          <div className={`w-1.5 h-1.5 rounded-full ${isEnabled ? 'bg-green-500 animate-pulse' : 'bg-neutral-800'}`} />
-                        </button>
-                      );
-                    })}
+                  <div className="p-4 bg-pink-500/5 border border-pink-500/10 rounded-xl">
+                    <p className="text-[10px] text-pink-400 leading-relaxed font-medium">
+                      💡 All table orders use <strong>QR PH</strong> payment method via PayMongo
+                    </p>
                   </div>
                 </div>
               </div>
@@ -373,30 +326,12 @@ export default function PaymentSettings() {
                   />
                 </div>
 
-                {/* Initial Method Toggles */}
+                {/* Payment Method Info */}
                 <div className="pt-4 border-t border-white/5">
-                   <label className="block text-[10px] font-black text-neutral-500 uppercase tracking-widest mb-4">Initially Enabled Methods</label>
-                   <div className="grid grid-cols-2 gap-2">
-                      {[
-                        { id: 'gcash', label: 'GCash', state: gcashEnabled, setter: setGcashEnabled },
-                        { id: 'maya', label: 'Maya', state: mayaEnabled, setter: setMayaEnabled },
-                        { id: 'grabpay', label: 'GrabPay', state: grabpayEnabled, setter: setGrabpayEnabled },
-                        { id: 'visa', label: 'Visa / Card', state: visaEnabled, setter: setVisaEnabled },
-                        { id: 'instapay', label: 'InstaPay', state: instapayEnabled, setter: setInstapayEnabled },
-                        { id: 'bank', label: 'Bank Transfer', state: bankTransferEnabled, setter: setBankTransferEnabled },
-                      ].map((m) => (
-                        <button
-                          key={m.id}
-                          type="button"
-                          onClick={() => m.setter(!m.state)}
-                          className={`px-3 py-2 rounded-xl border text-[10px] font-black uppercase transition-all flex items-center justify-between ${
-                            m.state ? 'bg-white/10 border-white/20 text-white' : 'bg-transparent border-white/5 text-neutral-600'
-                          }`}
-                        >
-                          {m.label}
-                          <div className={`w-1 h-1 rounded-full ${m.state ? 'bg-green-500' : 'bg-neutral-800'}`} />
-                        </button>
-                      ))}
+                   <div className="p-4 bg-pink-500/5 border border-pink-500/10 rounded-xl">
+                     <p className="text-[10px] text-pink-400 leading-relaxed font-medium">
+                       💡 This gateway will be used for <strong>QR PH</strong> payments on all table orders
+                     </p>
                    </div>
                 </div>
 
